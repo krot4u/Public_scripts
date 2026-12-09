@@ -1,0 +1,11 @@
+{
+  "rx_only": true,
+  "ini": {
+    "mmdvmhost": {
+      "DMR": {
+        "SelfOnly": "1"
+      }
+    }
+  },
+  "lists": {}
+}

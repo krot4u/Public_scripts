@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+
+description="QRA XLX measurement agent (local Unix socket)"
+command=/usr/bin/python3
+command_args="/data/qra-beta/tools/agent.py --config /data/qra-beta/speedtest.json"
+command_user="nobody:nobody"
+command_background=true
+pidfile=/run/qra-beta-speedtest.pid
+
+start_pre() {
+    checkpath -d -o nobody:nobody -m 0750 /run/qra-beta-speedtest
+}
+
+depend() {
+    need localmount
+    use net
+}

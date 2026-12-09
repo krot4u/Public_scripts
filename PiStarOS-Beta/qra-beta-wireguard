@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+
+description="QRA P25 and YSF WireGuard client"
+
+depend() {
+    need localmount net
+    after firewall
+    before p25gateway ysfgateway
+}
+
+start() {
+    ebegin "Bringing up the QRA WireGuard tunnel"
+    /usr/bin/wg-quick up /data/qra-beta/wgP25.conf >/dev/null 2>&1
+    eend $?
+}
+
+stop() {
+    ebegin "Bringing down the QRA WireGuard tunnel"
+    /usr/bin/wg-quick down /data/qra-beta/wgP25.conf >/dev/null 2>&1
+    eend $?
+}
