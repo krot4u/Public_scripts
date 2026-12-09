@@ -333,6 +333,15 @@ def prepare(root, profile, mode):
         changes[root / STATE / 'dstar-hosts/DStar_Hosts.json'] = dstar_content(lists), 0o644
     if mode == 'refresh':
         return changes
+    changes.update(radio_ini_files(root, profile))
+    changes.update(mcp_setup_files(root, profile))
+    if profile.get('wireguard') and not profile.get('rx_only'):
+        changes[root / STATE / 'wgP25.conf'] = validate_wireguard(profile['wireguard']), 0o600
+    return changes
+
+
+def radio_ini_files(root, profile):
+    changes = {}
     radio_edits = json.loads(json.dumps(profile.get('ini', {})))
     for kind in profile.get('lists', {}):
         for radio, section, key in BINDINGS.get(kind, []):
@@ -350,9 +359,6 @@ def prepare(root, profile, mode):
             raise ValueError(f'{radio}: сначала настройте штатный сервис и проверьте bind mount /data')
         contents = patch_ini(target.read_text(), edits).encode()
         changes[target] = contents, stat.S_IMODE(target.stat().st_mode)
-    changes.update(mcp_setup_files(root, profile))
-    if profile.get('wireguard') and not profile.get('rx_only'):
-        changes[root / STATE / 'wgP25.conf'] = validate_wireguard(profile['wireguard']), 0o600
     return changes
 
 
@@ -653,8 +659,8 @@ def start_radio(profile, enabled):
     wait_for_mcp()
     root = Path('/')
     fields = {name: profile['ini'][name] for name in services if name in profile.get('ini', {})}
-    radio_profile = {'ini': fields}
-    changes = prepare(root, radio_profile, 'apply')
+    radio_profile = {'ini': fields, 'lists': {'xlx': {}} if 'xlx' in profile.get('lists', {}) else {}}
+    changes = radio_ini_files(root, radio_profile)
     owners = private_gateway_owner(root, radio_profile, changes)
     for path, (data, mode) in changes.items():
         info = path.stat()
@@ -732,7 +738,7 @@ def runtime(profile, changes, restart_all=False):
         run_service('crond', 'reload', required=False)
     for service, relative in RADIOS.items():
         affected = {Path('/data/etc') / relative, Path('/etc/conf.d') / service}
-        if affected.intersection(changes) and run_service(service, 'status', required=False):
+        if affected.intersection(changes) and not mcp_radio_pid(service) and run_service(service, 'status', required=False):
             run_service(service, 'restart')
 
 
