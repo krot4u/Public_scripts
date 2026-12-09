@@ -22,7 +22,8 @@ STATE = 'data/qra-beta'
 MCP_CONFIG = 'pistar-mcp/pistar-mcp.ini'
 MCP_BINARY = 'usr/bin/pistar-mcp'
 MCP_STOCK_SHA256 = 'b7ed0c94357c35bc95ce24fcdcac578340cc70900dfd76e67bc530018e630572'
-MCP_BRANDED_SHA256 = 'f7ef81c61e78ba21e9a35c8b6478d3cb4b17b817fdee57bbab1f2aa137a47de9'
+MCP_PREVIOUS_BRANDED_SHA256 = 'f7ef81c61e78ba21e9a35c8b6478d3cb4b17b817fdee57bbab1f2aa137a47de9'
+MCP_BRANDED_SHA256 = '3da9e1344b568e8c4a32edc92e0a45a21d1063811ccb90c59f70814d6e139166'
 MCP_LOGO_START = 11129984
 MCP_LOGO_SIZE = 7086
 QRA_LOGO = 'qra-logo-nav.png'
@@ -280,7 +281,10 @@ def station_profile(callsign, dmr_id, rx_mhz, tx_mhz, port, password, gateway_se
         'complete_mcp_setup': True,
         'radio_after_mcp': ['mmdvmhost', 'dmrgateway'],
         'speedtest': {'host': '83.147.247.112', 'port': 55219},
-        'lists': {'xlx': {'source': '/etc/dmrclients/XLXHosts.txt', 'extra_lines': [f'499;{QRA_XLX_HOST};4001']}},
+        'lists': {
+            'xlx': {'source': '/etc/dmrclients/XLXHosts.txt', 'extra_lines': [f'499;{QRA_XLX_HOST};4001']},
+            'dmr-ids': {'source': '/etc/mmdvmhost/DMRIds.dat', 'extra_lines': [f'{dmr_id}\t{callsign}']},
+        },
         'ini': {'mmdvmhost': host, 'dmrgateway': gateway},
     }
 
@@ -606,7 +610,7 @@ def mcp_branding_files(root, logo):
     checksum = digest(original)
     if checksum == MCP_BRANDED_SHA256:
         return {}
-    if checksum != MCP_STOCK_SHA256:
+    if checksum not in (MCP_STOCK_SHA256, MCP_PREVIOUS_BRANDED_SHA256):
         print('QRA: другая сборка Pi-Star MCP, логотип оставлен без изменений', file=sys.stderr)
         return {}
     # Go embed stores a fixed-length string for this asset. The supplied PNG
@@ -698,7 +702,9 @@ def start_radio(profile, enabled):
     wait_for_mcp()
     root = Path('/')
     fields = {name: profile['ini'][name] for name in services if name in profile.get('ini', {})}
-    radio_profile = {'ini': fields, 'lists': {'xlx': {}} if 'xlx' in profile.get('lists', {}) else {}}
+    radio_profile = {'ini': fields, 'lists': {
+        kind: {} for kind in ('xlx', 'dmr-ids') if kind in profile.get('lists', {})
+    }}
     changes = radio_ini_files(root, radio_profile)
     owners = private_gateway_owner(root, radio_profile, changes)
     for path, (data, mode) in changes.items():
@@ -750,7 +756,10 @@ def check_speedtest():
 
 
 def runtime(profile, changes, restart_all=False):
-    if {Path('/data/etc') / MCP_CONFIG, Path('/') / MCP_BINARY}.intersection(changes):
+    restart_mcp = {Path('/data/etc') / MCP_CONFIG, Path('/') / MCP_BINARY}
+    if profile.get('complete_mcp_setup'):
+        restart_mcp.update((Path('/data/etc') / RADIOS['mmdvmhost'], Path('/') / STATE / 'lists' / LISTS['dmr-ids']))
+    if restart_mcp.intersection(changes):
         if run_service('qra-beta-radio', 'status', required=False):
             run_service('qra-beta-radio', 'stop')
         previous = mcp_log()
