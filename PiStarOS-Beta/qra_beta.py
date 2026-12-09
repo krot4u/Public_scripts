@@ -20,6 +20,13 @@ import time
 VERSION = '2026.12.09.1'
 STATE = 'data/qra-beta'
 MCP_CONFIG = 'pistar-mcp/pistar-mcp.ini'
+MCP_BINARY = 'usr/bin/pistar-mcp'
+MCP_STOCK_SHA256 = 'b7ed0c94357c35bc95ce24fcdcac578340cc70900dfd76e67bc530018e630572'
+MCP_BRANDED_SHA256 = 'f7ef81c61e78ba21e9a35c8b6478d3cb4b17b817fdee57bbab1f2aa137a47de9'
+MCP_LOGO_START = 11129984
+MCP_LOGO_SIZE = 7086
+QRA_LOGO = 'qra-logo-nav.png'
+QRA_XLX_HOST = 'qra-team.online'
 RADIOS = {
     'mmdvmhost': 'mmdvmhost/MMDVM-Host.ini',
     'dmrgateway': 'dmrclients/DMRGateway.ini',
@@ -273,7 +280,7 @@ def station_profile(callsign, dmr_id, rx_mhz, tx_mhz, port, password, gateway_se
         'complete_mcp_setup': True,
         'radio_after_mcp': ['mmdvmhost', 'dmrgateway'],
         'speedtest': {'host': '83.147.247.112', 'port': 55219},
-        'lists': {'xlx': {'source': '/etc/dmrclients/XLXHosts.txt', 'extra_lines': ['499;qra-team.online;4001']}},
+        'lists': {'xlx': {'source': '/etc/dmrclients/XLXHosts.txt', 'extra_lines': [f'499;{QRA_XLX_HOST};4001']}},
         'ini': {'mmdvmhost': host, 'dmrgateway': gateway},
     }
 
@@ -579,6 +586,9 @@ def gateway_dependencies(root, profile):
 def slot_files(root, state, profile):
     source = Path(__file__).resolve().parent
     changes = {state / 'tools' / name: ((source / name).read_bytes(), 0o755) for name in TOOLS}
+    logo = (source / QRA_LOGO).read_bytes()
+    changes[state / 'tools' / QRA_LOGO] = logo, 0o644
+    changes.update(mcp_branding_files(root, logo))
     for name in SERVICES:
         changes[root / 'etc/init.d' / name] = (source / name).read_bytes(), 0o755
     cron = root / 'etc/crontabs/root'
@@ -588,6 +598,23 @@ def slot_files(root, state, profile):
         changes[cron] = updated_cron.encode(), 0o600
     changes.update(gateway_dependencies(root, profile))
     return changes
+
+
+def mcp_branding_files(root, logo):
+    binary = root / MCP_BINARY
+    original = binary.read_bytes()
+    checksum = digest(original)
+    if checksum == MCP_BRANDED_SHA256:
+        return {}
+    if checksum != MCP_STOCK_SHA256:
+        print('QRA: другая сборка Pi-Star MCP, логотип оставлен без изменений', file=sys.stderr)
+        return {}
+    # Go embed stores a fixed-length string for this asset. The supplied PNG
+    # includes an ancillary padding chunk to keep the executable layout intact.
+    branded = original[:MCP_LOGO_START] + logo + original[MCP_LOGO_START + MCP_LOGO_SIZE:]
+    if len(logo) != MCP_LOGO_SIZE or digest(branded) != MCP_BRANDED_SHA256:
+        raise ValueError('Неверный файл логотипа QRA')
+    return {binary: (branded, stat.S_IMODE(binary.stat().st_mode))}
 
 
 def run_service(name, action, required=True):
@@ -646,6 +673,16 @@ def wait_for_mcp(previous=''):
     raise ValueError('Pi-Star MCP не завершил загрузку радиоподсистемы')
 
 
+def wait_for_xlx_dns():
+    for _ in range(20):
+        try:
+            socket.getaddrinfo(QRA_XLX_HOST, 62030, socket.AF_INET, socket.SOCK_DGRAM)
+            return
+        except socket.gaierror:
+            time.sleep(1)
+    print('QRA: IPv4 DNS для XLX недоступен. Проверьте сеть и перезапустите qra-beta-radio.', file=sys.stderr)
+
+
 def start_radio(profile, enabled):
     supported = ['mmdvmhost', 'dmrgateway']
     services = profile.get('radio_after_mcp', []) if enabled else supported
@@ -670,6 +707,8 @@ def start_radio(profile, enabled):
     started = []
     try:
         for name in services:
+            if name == 'dmrgateway' and profile.get('complete_mcp_setup'):
+                wait_for_xlx_dns()
             if not mcp_radio_pid(name) and not run_service(name, 'status', required=False):
                 run_service(name, 'zap')
                 run_service(name, 'start')
@@ -705,7 +744,7 @@ def check_speedtest():
 
 
 def runtime(profile, changes, restart_all=False):
-    if Path('/data/etc') / MCP_CONFIG in changes:
+    if {Path('/data/etc') / MCP_CONFIG, Path('/') / MCP_BINARY}.intersection(changes):
         if run_service('qra-beta-radio', 'status', required=False):
             run_service('qra-beta-radio', 'stop')
         previous = mcp_log()
@@ -738,7 +777,8 @@ def runtime(profile, changes, restart_all=False):
         run_service('crond', 'reload', required=False)
     for service, relative in RADIOS.items():
         affected = {Path('/data/etc') / relative, Path('/etc/conf.d') / service}
-        if affected.intersection(changes) and not mcp_radio_pid(service) and run_service(service, 'status', required=False):
+        owned_by_mcp = service in ('mmdvmhost', 'dmrgateway') and mcp_radio_pid(service)
+        if affected.intersection(changes) and not owned_by_mcp and run_service(service, 'status', required=False):
             run_service(service, 'restart')
 
 
