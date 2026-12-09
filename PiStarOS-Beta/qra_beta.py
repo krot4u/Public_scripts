@@ -638,11 +638,13 @@ def mcp_radio_pid(service, proc=Path('/proc')):
     return None
 
 
-def wait_for_mmdvm_link(port):
+def wait_for_mmdvm_link(port, native_only=False):
     listen_address = f'0100007F:{port:04X}'
     for _ in range(45):
         try:
-            pid = mcp_radio_pid('mmdvmhost') or int(Path('/run/mmdvmhost.pid').read_text())
+            pid = mcp_radio_pid('mmdvmhost')
+            if pid is None and not native_only:
+                pid = int(Path('/run/mmdvmhost.pid').read_text())
             descriptors = Path(f'/proc/{pid}/fd')
             sockets = {os.readlink(fd) for fd in descriptors.iterdir() if fd.is_symlink()}
             rows = Path('/proc/net/udp').read_text().splitlines()[1:]
@@ -707,6 +709,10 @@ def start_radio(profile, enabled):
     started = []
     try:
         for name in services:
+            if name == 'mmdvmhost' and profile.get('complete_mcp_setup'):
+                section = fields[name].get('DMR Network', {})
+                wait_for_mmdvm_link(int(section.get('LocalPort', '62032')), native_only=True)
+                continue
             if name == 'dmrgateway' and profile.get('complete_mcp_setup'):
                 wait_for_xlx_dns()
             if not mcp_radio_pid(name) and not run_service(name, 'status', required=False):
