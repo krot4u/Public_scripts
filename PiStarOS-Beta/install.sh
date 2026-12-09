@@ -3,15 +3,16 @@ set -euo pipefail
 
 usage() {
     echo 'Usage: bash install.sh [setup|check|apply|refresh|rollback] [profile.json]'
+    echo '       bash install.sh wireguard /path/wgP25.conf'
 }
 
 mode="${1:-apply}"
 case "$mode" in
     -h|--help) usage; exit 0 ;;
-    setup|check|apply|refresh|rollback) ;;
+    setup|check|apply|refresh|rollback|wireguard) ;;
     *) usage >&2; exit 2 ;;
 esac
-if [[ "$#" -gt 2 || ( "$#" -eq 2 && "$mode" != check && "$mode" != apply ) ]]; then
+if [[ "$#" -gt 2 || ( "$#" -eq 2 && "$mode" != check && "$mode" != apply && "$mode" != wireguard ) ]]; then
     usage >&2
     exit 2
 fi

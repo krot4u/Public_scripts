@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import configparser
 import fcntl
 import hashlib
 import grp
@@ -29,6 +30,8 @@ MCP_LOGO_SIZE = 7086
 QRA_LOGO = 'qra-logo-nav.png'
 QRA_XLX_HOST = 'qra-team.online'
 QRA_DMR_IDS = 'https://qra-team.online/files/dmrid.dat'
+QRA_P25_ADDRESS = '10.0.213.2'
+QRA_YSF_ADDRESS = '10.0.213.74'
 RADIOS = {
     'mmdvmhost': 'mmdvmhost/MMDVM-Host.ini',
     'dmrgateway': 'dmrclients/DMRGateway.ini',
@@ -62,6 +65,11 @@ NATIVE_HOSTS = {
     'p25-local': 'p25clients/P25_Custom_Hosts.txt',
     'nxdn-local': 'nxdnclients/NXDN_Custom_Hosts.txt',
 }
+QRA_NATIVE_HOSTS = {
+    'p25-local': f'496\t{QRA_P25_ADDRESS}\t41001\n'.encode(),
+    'nxdn-local': b'9\tnxdn.qra-team.online\t41400\n',
+}
+QRA_YSF_HOSTS = 'ysfclients/YSFHosts.json'
 SERVICE_FILES = {
     'qra-beta-firewall': {'firewall.json'},
     'qra-beta-wireguard': {'wgP25.conf'},
@@ -199,11 +207,15 @@ def qra_dmr_id_rows(text, local_rows):
     return '\n'.join([*entries.values(), *unregistered])
 
 
-def validate_wireguard(path):
+def validate_wireguard(path, qra_routes=False):
     data = Path(path).read_text()
     fields = {'PrivateKey', 'Address', 'ListenPort', 'PublicKey', 'PresharedKey',
               'Endpoint', 'AllowedIPs', 'PersistentKeepalive'}
     output = []
+    if qra_routes and len(re.findall(r'^\s*\[Peer\]\s*$', data, re.MULTILINE)) != 1:
+        raise ValueError('Укажите конфигурацию WireGuard с одним пиром QRA')
+    if qra_routes and len(re.findall(r'^\s*AllowedIPs\s*=', data, re.MULTILINE)) != 1:
+        raise ValueError('В конфигурации WireGuard требуется один список AllowedIPs')
     for raw in data.splitlines():
         line = raw.split('#', 1)[0].strip()
         if not line or line in ('[Interface]', '[Peer]'):
@@ -213,10 +225,16 @@ def validate_wireguard(path):
         if not sep or key.strip() not in fields:
             raise ValueError('WireGuard: неподдерживаемое поле или shell hook')
         if key.strip() in ('Address', 'AllowedIPs'):
+            networks = []
             for network in value.split(','):
                 prefix = ipaddress.IPv4Interface(network.strip())
                 if prefix.network.prefixlen == 0:
                     raise ValueError('WireGuard: маршрут по умолчанию запрещён для профиля QRA')
+                networks.append(prefix)
+            if qra_routes and key.strip() == 'AllowedIPs':
+                missing = [f'{address}/32' for address in (QRA_P25_ADDRESS, QRA_YSF_ADDRESS)
+                           if not any(ipaddress.IPv4Address(address) in ip.network for ip in networks)]
+                raw = 'AllowedIPs = ' + ', '.join([*(str(ip) for ip in networks), *missing])
         if key.strip() == 'Endpoint':
             host, port = value.strip().rsplit(':', 1)
             if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]*', host) or not 1 <= int(port) <= 65535:
@@ -253,6 +271,35 @@ def merge_native_hosts(contents, values):
     keys = {row.split()[0] for row in rows}
     foreign = [row for row in contents.splitlines() if not row.split() or row.split()[0] not in keys]
     return ('\n'.join([*foreign, start, *rows, end]) + '\n').encode()
+
+
+def qra_gateway_hosts(root, profile, lists=None):
+    lists = lists or {}
+    changes = {}
+    for kind, relative in NATIVE_HOSTS.items():
+        if kind == 'p25-local' and profile.get('rx_only'):
+            continue
+        data = lists.get(kind, QRA_NATIVE_HOSTS[kind])
+        target = root / 'data/etc' / relative
+        live = root / 'etc' / relative
+        if target.is_file() and live.is_file() and os.path.samefile(target, live):
+            changes[target] = merge_native_hosts(target.read_text(), data), stat.S_IMODE(target.stat().st_mode)
+    if not profile.get('rx_only'):
+        target = root / 'data/etc' / QRA_YSF_HOSTS
+        live = root / 'etc' / QRA_YSF_HOSTS
+        bound = (target.is_file() and live.is_file() and os.path.samefile(target, live)) or (
+            target.parent.is_dir() and live.parent.is_dir() and os.path.samefile(target.parent, live.parent))
+        if bound:
+            base = target.read_text() if target.is_file() else '{"reflectors":[]}'
+            document = json.loads(base)
+            entry = f'00499;XLX499;XLX-QRA;{QRA_YSF_ADDRESS};42000;006'
+            qra = json.loads(ysf_content('{"reflectors":[]}', entry, False))['reflectors'][0]
+            old = document['reflectors']
+            if [r for r in old if r.get('designator') == '00499'] != [qra]:
+                document['reflectors'] = [r for r in old if r.get('designator') != '00499'] + [qra]
+                base = json.dumps(document, ensure_ascii=False) + '\n'
+            changes[target] = base.encode(), 0o644
+    return changes
 
 
 def frequency_hz(text):
@@ -305,7 +352,8 @@ def station_profile(callsign, dmr_id, rx_mhz, tx_mhz, port, password, gateway_se
             'dmr-ids': {'source': '/etc/mmdvmhost/DMRIds.dat', 'extra': QRA_DMR_IDS,
                         'extra_lines': [f'{dmr_id}\t{callsign}']},
         },
-        'ini': {'mmdvmhost': host, 'dmrgateway': gateway},
+        'ini': {'mmdvmhost': host, 'dmrgateway': gateway,
+                'ysfgateway': {'YSF Network': {'ReloadTime': '1'}}},
     }
 
 
@@ -365,6 +413,8 @@ def prepare(root, profile, mode):
         options['extra'] = QRA_DMR_IDS
     lists = {kind: list_content(kind, options) for kind, options in profile.get('lists', {}).items()}
     changes = {root / STATE / 'lists' / LISTS[kind]: (data, 0o644) for kind, data in lists.items()}
+    if profile.get('complete_mcp_setup'):
+        changes.update(qra_gateway_hosts(root, profile, lists))
     for kind, relative in NATIVE_HOSTS.items():
         if kind not in lists or (kind == 'p25-local' and profile.get('rx_only')):
             continue
@@ -380,7 +430,8 @@ def prepare(root, profile, mode):
     changes.update(radio_ini_files(root, profile))
     changes.update(mcp_setup_files(root, profile))
     if profile.get('wireguard') and not profile.get('rx_only'):
-        changes[root / STATE / 'wgP25.conf'] = validate_wireguard(profile['wireguard']), 0o600
+        changes[root / STATE / 'wgP25.conf'] = validate_wireguard(
+            profile['wireguard'], qra_routes=profile.get('complete_mcp_setup', False)), 0o600
     return changes
 
 
@@ -572,6 +623,8 @@ def scheduled_cron(text, profile):
     rows = [line for line in text.splitlines() if not line.endswith('# qra-beta')]
     if profile.get('lists'):
         rows.append('12 * * * * /usr/bin/python3 /data/qra-beta/tools/qra_beta.py refresh # qra-beta')
+    if profile.get('complete_mcp_setup'):
+        rows.append('* * * * * /usr/bin/python3 /data/qra-beta/tools/qra_beta.py refresh-gateways # qra-beta')
     if profile.get('ping'):
         rows.append('42 * * * * /usr/bin/python3 /data/qra-beta/tools/qra_beta.py ping # qra-beta')
     if profile.get('reboot') and not any(re.search(r'(^|[ /])(reboot|shutdown)( |$)', row) for row in rows):
@@ -734,6 +787,10 @@ def start_radio(profile, enabled):
         return
     wait_for_mcp()
     root = Path('/')
+    settings = configparser.ConfigParser(interpolation=None, strict=False)
+    settings.read(root / 'etc' / MCP_CONFIG)
+    if any(settings.getboolean('radio', mode, fallback=False) for mode in ('ysfEnable', 'nxdnEnable', 'p25Enable')):
+        return
     fields = {name: profile['ini'][name] for name in services if name in profile.get('ini', {})}
     radio_profile = {'ini': fields, 'lists': {
         kind: {} for kind in ('xlx', 'dmr-ids') if kind in profile.get('lists', {})
@@ -849,9 +906,50 @@ def load_profile(path):
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
+def install_packages(packages):
+    missing = [pkg for pkg in packages if subprocess.run(['apk', 'info', '-e', pkg],
+                stdout=subprocess.DEVNULL).returncode]
+    if missing:
+        subprocess.run(['apk', 'add', '--no-cache', *missing], check=True)
+
+
+def enable_wireguard(state, journal, source):
+    installed = state / 'profile.json'
+    profile = load_profile(installed)
+    if not profile:
+        raise ValueError('Сначала запустите обычную установку QRA')
+    if profile.get('rx_only'):
+        raise ValueError('Профиль RX-only отключает туннель')
+    path = state / 'wgP25.conf'
+    config = validate_wireguard(source, qra_routes=True)
+    profile['wireguard'] = str(path)
+    changes = {path: (config, 0o600), installed: (json.dumps(profile, indent=2).encode(), 0o600)}
+    service = 'qra-beta-wireguard'
+    running = run_service(service, 'status', required=False)
+    changed = current(path) != config
+    install_packages(('wireguard-tools-wg-quick', 'iproute2'))
+
+    def apply():
+        if changed and running:
+            run_service(service, 'restart')
+        elif not running:
+            run_service(service, 'start')
+
+    try:
+        if not commit(journal, changes, apply):
+            apply()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if running and not run_service(service, 'status', required=False):
+            run_service(service, 'start', required=False)
+        raise
+    subprocess.run(['rc-update', 'add', service, 'default'], check=True)
+    print('Туннель QRA включён, маршруты P25 и YSF сохранены')
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=('setup', 'check', 'apply', 'refresh', 'rollback', 'ping', 'firewall-start', 'firewall-stop', 'radio-start', 'radio-stop'))
+    parser.add_argument('mode', choices=('setup', 'check', 'apply', 'refresh', 'refresh-gateways', 'wireguard',
+                                         'rollback', 'ping', 'firewall-start', 'firewall-stop', 'radio-start', 'radio-stop'))
     parser.add_argument('profile', type=Path, nargs='?')
     args = parser.parse_args()
     root = Path('/')
@@ -892,6 +990,18 @@ def main():
             if (journal / 'pending').is_file():
                 rollback(journal, pending=True)
             installed_profile = state / 'profile.json'
+            if args.mode == 'wireguard':
+                if not args.profile:
+                    raise ValueError('Укажите путь к выданной конфигурации WireGuard QRA')
+                enable_wireguard(state, journal, args.profile)
+                return 0
+            if args.mode == 'refresh-gateways':
+                profile = load_profile(installed_profile)
+                if profile.get('complete_mcp_setup'):
+                    for path, (data, permissions) in qra_gateway_hosts(root, profile).items():
+                        if current(path) != data:
+                            write(path, data, permissions)
+                return 0
             if args.mode == 'rollback':
                 if not (journal / 'last').is_file():
                     raise ValueError('Для текущего системного раздела нет резервной копии QRA')
@@ -928,10 +1038,7 @@ def main():
                     packages.append('iperf3')
                 if active_services(profile)['qra-beta-wireguard']:
                     packages.extend(('wireguard-tools-wg-quick', 'iproute2'))
-                missing = [pkg for pkg in packages if subprocess.run(['apk', 'info', '-e', pkg],
-                            stdout=subprocess.DEVNULL).returncode]
-                if missing:
-                    subprocess.run(['apk', 'add', '--no-cache', *missing], check=True)
+                install_packages(packages)
             changed_paths = {path for path, (data, permissions) in changes.items() if current(path) != data}
             if args.mode == 'apply':
                 for name, config in (('qra-beta-firewall', 'firewall.json'), ('qra-beta-wireguard', 'wgP25.conf')):

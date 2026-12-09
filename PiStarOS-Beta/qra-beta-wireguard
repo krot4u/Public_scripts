@@ -5,7 +5,7 @@ description="QRA P25 and YSF WireGuard client"
 depend() {
     need localmount net
     after firewall
-    before p25gateway ysfgateway
+    before pistar-mcp p25gateway ysfgateway
 }
 
 start() {
