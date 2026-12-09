@@ -332,13 +332,21 @@ def mcp_setup_files(root, profile):
     live = root / 'etc' / MCP_CONFIG
     if not path.is_file() or not live.is_file() or not os.path.samefile(path, live):
         raise ValueError('Дождитесь первого запуска Pi-Star MCP и проверьте /data')
-    duplex = profile['ini']['mmdvmhost']['General']['Duplex']
+    host = profile['ini']['mmdvmhost']
+    general = host['General']
+    duplex = general['Duplex']
     if duplex not in ('0', '1'):
         raise ValueError('Duplex должен быть 0 или 1')
+    radio = {'duplex': duplex}
+    for fields, keys in (
+        (general, {'Callsign': 'callsign', 'Id': 'dmrId'}),
+        (host.get('Modem', {}), {'RXFrequency': 'rxFrequency', 'TXFrequency': 'txFrequency'}),
+    ):
+        radio.update({target: fields[source] for source, target in keys.items() if source in fields})
     contents = path.read_text()
     if not re.search(r'^\[radio\]\s*$', contents, re.MULTILINE):
         contents = contents.rstrip('\n') + '\n\n[radio]\n'
-    contents = patch_ini(contents, {'dashboard': {'setup_complete': '1'}, 'radio': {'duplex': duplex}})
+    contents = patch_ini(contents, {'dashboard': {'setup_complete': '1'}, 'radio': radio})
     return {path: (contents.encode(), stat.S_IMODE(path.stat().st_mode))}
 
 
