@@ -28,6 +28,7 @@ MCP_LOGO_START = 11129984
 MCP_LOGO_SIZE = 7086
 QRA_LOGO = 'qra-logo-nav.png'
 QRA_XLX_HOST = 'qra-team.online'
+QRA_DMR_IDS = 'https://qra-team.online/files/dmrid.dat'
 RADIOS = {
     'mmdvmhost': 'mmdvmhost/MMDVM-Host.ini',
     'dmrgateway': 'dmrclients/DMRGateway.ini',
@@ -154,6 +155,9 @@ def list_content(kind, options):
     extra_lines = options.get('extra_lines', [])
     if not isinstance(extra_lines, list) or not all(isinstance(line, str) and len(line.splitlines()) == 1 for line in extra_lines):
         raise ValueError(f'{kind}: extra_lines должен содержать отдельные строки')
+    if kind == 'dmr-ids' and options.get('extra') == QRA_DMR_IDS:
+        extra = qra_dmr_id_rows(extra, extra_lines)
+        extra_lines = []
     if extra_lines:
         extra += '\n' + '\n'.join(extra_lines)
     if kind == 'ysf-json':
@@ -178,6 +182,21 @@ def list_content(kind, options):
     if kind == 'fcs' and options.get('upper'):
         rows = [row.upper() for row in rows]
     return ('\n'.join(dict.fromkeys(rows)) + '\n').encode()
+
+
+def qra_dmr_id_rows(text, local_rows):
+    entries = {}
+    for row in text.splitlines():
+        if not row.strip():
+            continue
+        match = re.fullmatch(r'([1-9][0-9]{0,7});([A-Za-z0-9_/-]+);?', row.strip())
+        if not match or int(match[1]) > 16777215:
+            raise ValueError('Неверная запись в справочнике DMR ID QRA-Team')
+        entries[match[1]] = f'{match[1]}\t{match[2]}'
+    if not entries:
+        raise ValueError('Справочник DMR ID QRA-Team пуст')
+    unregistered = [row for row in local_rows if row.strip() and row.split(maxsplit=1)[0] not in entries]
+    return '\n'.join([*entries.values(), *unregistered])
 
 
 def validate_wireguard(path):
@@ -283,7 +302,8 @@ def station_profile(callsign, dmr_id, rx_mhz, tx_mhz, port, password, gateway_se
         'speedtest': {'host': '83.147.247.112', 'port': 55219},
         'lists': {
             'xlx': {'source': '/etc/dmrclients/XLXHosts.txt', 'extra_lines': [f'499;{QRA_XLX_HOST};4001']},
-            'dmr-ids': {'source': '/etc/mmdvmhost/DMRIds.dat', 'extra_lines': [f'{dmr_id}\t{callsign}']},
+            'dmr-ids': {'source': '/etc/mmdvmhost/DMRIds.dat', 'extra': QRA_DMR_IDS,
+                        'extra_lines': [f'{dmr_id}\t{callsign}']},
         },
         'ini': {'mmdvmhost': host, 'dmrgateway': gateway},
     }
@@ -330,6 +350,11 @@ def prepare(root, profile, mode):
             raise ValueError(f'{name}: ожидается true или false')
     if profile.get('radio_after_mcp') not in (None, [], ['mmdvmhost', 'dmrgateway']):
         raise ValueError('radio_after_mcp поддерживает только пару MMDVMHost и DMRGateway')
+    if profile.get('complete_mcp_setup'):
+        # Older station profiles saved their local entry before QRA-Team's
+        # directory was included. Use that entry only when the ID is unlisted.
+        options = profile.setdefault('lists', {}).setdefault('dmr-ids', {'source': '/etc/mmdvmhost/DMRIds.dat'})
+        options['extra'] = QRA_DMR_IDS
     lists = {kind: list_content(kind, options) for kind, options in profile.get('lists', {}).items()}
     changes = {root / STATE / 'lists' / LISTS[kind]: (data, 0o644) for kind, data in lists.items()}
     for kind, relative in NATIVE_HOSTS.items():
