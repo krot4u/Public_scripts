@@ -30,9 +30,9 @@ main() {
     cd "$workdir"
     archive=qra-pistar-os-beta-2026.12.09.1.tar.gz
     curl -4 -fsSL --proto '=https' --max-time 60 \
-        "https://raw.githubusercontent.com/krot4u/Public_scripts/dd9effac1f4ef427510f9fe7a6470c3c29636afa/PiStarOS-Beta/$archive" \
+        "https://raw.githubusercontent.com/krot4u/Public_scripts/a14dbcd0934913365341669144ae6aabbb037ffa/PiStarOS-Beta/$archive" \
         -o "$archive"
-    printf '%s  %s\n' '4c3d4f422fc1114540c18f39f547b49f2d5cfc65e7ae0ebae31e9b5ca996b88d' "$archive" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' 'e12fa13d0a8f9cfc5735ed7c9fde3b7a6c8dfd3be777f85f67b1effe66584003' "$archive" | sha256sum -c - >/dev/null
     tar -xzf "$archive"
     cd PiStarOS-Beta
     sha256sum -c SHA256SUMS >/dev/null
