@@ -348,7 +348,7 @@ def radio_ini_files(root, profile):
             if (root / 'etc' / RADIOS[radio]).is_file():
                 target = '/' + STATE + '/lists/' + LISTS[kind]
                 radio_edits.setdefault(radio, {}).setdefault(section, {})[key] = target
-    if {'dcs', 'dextra'}.intersection(lists) and (root / 'etc' / RADIOS['dstargateway']).is_file():
+    if {'dcs', 'dextra'}.intersection(profile.get('lists', {})) and (root / 'etc' / RADIOS['dstargateway']).is_file():
         radio_edits.setdefault('dstargateway', {}).setdefault('Hosts Files', {})['CustomHostsfiles'] = '/data/qra-beta/dstar-hosts/'
     for radio, edits in radio_edits.items():
         if profile.get('rx_only') and radio in TUNNEL_GATEWAYS:
