@@ -32,6 +32,8 @@ QRA_XLX_HOST = 'qra-team.online'
 QRA_DMR_IDS = 'https://qra-team.online/files/dmrid.dat'
 QRA_P25_ADDRESS = '10.0.213.2'
 QRA_YSF_ADDRESS = '10.0.213.74'
+QRA_VPN_AUTH = 'https://qra-team.online/api/xlx-auth'
+QRA_VPN_API = 'https://vpn.qra-team.online/api/v1'
 RADIOS = {
     'mmdvmhost': 'mmdvmhost/MMDVM-Host.ini',
     'dmrgateway': 'dmrclients/DMRGateway.ini',
@@ -208,7 +210,10 @@ def qra_dmr_id_rows(text, local_rows):
 
 
 def validate_wireguard(path, qra_routes=False):
-    data = Path(path).read_text()
+    return wireguard_config(Path(path).read_text(), qra_routes)
+
+
+def wireguard_config(data, qra_routes=False):
     fields = {'PrivateKey', 'Address', 'ListenPort', 'PublicKey', 'PresharedKey',
               'Endpoint', 'AllowedIPs', 'PersistentKeepalive'}
     output = []
@@ -243,6 +248,69 @@ def validate_wireguard(path, qra_routes=False):
             raw = f'Endpoint = {address}:{port}'
         output.append(raw)
     return ('\n'.join(output) + '\n').encode()
+
+
+def vpn_request(url, api_key=None, payload=None):
+    options = ['header = "Accept: application/json"']
+    if api_key:
+        options.append('header = ' + json.dumps('X-API-Key: ' + api_key))
+    if payload is not None:
+        options.append('header = "Content-Type: application/json"')
+        options.append('data-binary = ' + json.dumps(json.dumps(payload)))
+    result = subprocess.run(
+        ['curl', '-q', '-4', '-fsS', '--proto', '=https', '--max-time', '15', '--config', '-', url],
+        input='\n'.join(options) + '\n', text=True, capture_output=True,
+    )
+    if result.returncode:
+        raise ValueError(f'Сервис настройки QRA недоступен (curl {result.returncode}). Повторите запуск установщика.')
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def qra_peer_config(callsign, password):
+    login = vpn_request(QRA_VPN_AUTH, payload={'callsign': callsign, 'password': password})
+    key = login.get('vpn_api_key') if isinstance(login, dict) else None
+    if not isinstance(key, str) or not re.fullmatch(r'[!-~]+', key) or not login.get('authorized'):
+        raise ValueError('QRA не принял пароль XLX или для станции не выдан доступ к YSF и P25')
+    servers = vpn_request(f'{QRA_VPN_API}/server/all', api_key=key)
+    for server in servers:
+        for peer in server.get('peers', []):
+            if peer.get('name', '').upper() == callsign:
+                return peer['configuration']
+    peer = vpn_request(f'{QRA_VPN_API}/peer/add', api_key=key, payload={'server_interface': 'wg0'})
+    if not peer.get('id') or not peer.get('configuration'):
+        raise ValueError('QRA не выдал конфигурацию станции')
+    fields = ('address', 'v6_address', 'private_key', 'public_key', 'shared_key',
+              'server_id', 'dns', 'allowed_ips', 'keep_alive', 'configuration')
+    edit = {field: peer.get(field, '') for field in fields}
+    edit.update(id=str(peer['id']), name=callsign)
+    vpn_request(f'{QRA_VPN_API}/peer/edit', api_key=key, payload=edit)
+    return peer['configuration']
+
+
+def setup_wireguard(profile, path, installed=None):
+    if not profile.get('complete_mcp_setup') or profile.get('rx_only'):
+        return None
+    gateway = profile['ini']['dmrgateway']
+    callsign = gateway['Info']['Callsign']
+    old_gateway = (installed or {}).get('ini', {}).get('dmrgateway', {})
+    if path.is_file() and old_gateway.get('Info', {}).get('Callsign') == callsign:
+        data = validate_wireguard(path, qra_routes=True)
+    else:
+        source = qra_peer_config(callsign, gateway['XLX Network']['Password'])
+        rows = []
+        for line in source.splitlines():
+            field, _, value = line.partition('=')
+            field = field.strip()
+            if field == 'AllowedIPs':
+                line = 'AllowedIPs = ' + ', '.join(f'{ip}/32' for ip in (QRA_P25_ADDRESS, QRA_YSF_ADDRESS))
+            elif field == 'Address':
+                line = 'Address = ' + ', '.join(ip.strip() for ip in value.split('#', 1)[0].split(',') if ':' not in ip)
+            elif field == 'DNS':
+                continue
+            rows.append(line)
+        data = wireguard_config('\n'.join(rows), qra_routes=True)
+    profile['wireguard'] = str(path)
+    return data
 
 
 def dstar_content(lists):
@@ -398,7 +466,7 @@ def mcp_setup_files(root, profile):
     return {path: (contents.encode(), stat.S_IMODE(path.stat().st_mode))}
 
 
-def prepare(root, profile, mode):
+def prepare(root, profile, mode, wireguard_data=None):
     if not isinstance(profile, dict) or set(profile) - {'rx_only', 'wireguard', 'ini', 'lists', 'ping', 'speedtest', 'reboot', 'firewall', 'radio_after_mcp', 'complete_mcp_setup'}:
         raise ValueError('Неизвестные параметры профиля QRA')
     for name in ('rx_only', 'reboot', 'complete_mcp_setup'):
@@ -430,8 +498,10 @@ def prepare(root, profile, mode):
     changes.update(radio_ini_files(root, profile))
     changes.update(mcp_setup_files(root, profile))
     if profile.get('wireguard') and not profile.get('rx_only'):
-        changes[root / STATE / 'wgP25.conf'] = validate_wireguard(
-            profile['wireguard'], qra_routes=profile.get('complete_mcp_setup', False)), 0o600
+        if wireguard_data is None:
+            wireguard_data = validate_wireguard(
+                profile['wireguard'], qra_routes=profile.get('complete_mcp_setup', False))
+        changes[root / STATE / 'wgP25.conf'] = wireguard_data, 0o600
     return changes
 
 
@@ -1015,16 +1085,18 @@ def main():
                 runtime(load_profile(installed_profile), restored)
                 print('Файлы QRA восстановлены')
                 return 0
+            wireguard_data = None
             if args.mode == 'setup' or (args.mode == 'apply' and not args.profile and not installed_profile.is_file()):
                 profile = ask_station(root)
                 args.mode = 'apply'
+                wireguard_data = setup_wireguard(profile, state / 'wgP25.conf', load_profile(installed_profile))
             else:
                 profile_path = args.profile or installed_profile
                 profile = json.loads(profile_path.read_text())
             if args.mode == 'ping':
                 run_ping(root, profile)
                 return 0
-            changes = prepare(root, profile, args.mode)
+            changes = prepare(root, profile, args.mode, wireguard_data)
             owners = {}
             if args.mode == 'apply':
                 owners = private_gateway_owner(root, profile, changes)
