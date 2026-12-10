@@ -21,7 +21,7 @@ main() {
     esac
 
     case "$(apk --print-arch)" in
-        armhf) archive=qra-pistar-os-beta-armhf-0f203a568df167288c0f93946356bf271b4aeb84e4179c3ef9a066ab072f0f7f.tar.gz ;;
+        armhf) archive=qra-pistar-os-beta-armhf-d91aedc5c13761110b0d6109b7b2e9464f3944506d55269e848b5eaa34948523.tar.gz ;;
         *) echo 'Для архитектуры этой системы нет пакета QRA.' >&2; return 1 ;;
     esac
 
@@ -36,7 +36,7 @@ main() {
     curl -4 -fsSL --proto '=https' --max-time 60 \
         "https://s3.qra-team.online/Files/$archive" \
         -o "$archive"
-    printf '%s  %s\n' '0f203a568df167288c0f93946356bf271b4aeb84e4179c3ef9a066ab072f0f7f' "$archive" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' 'd91aedc5c13761110b0d6109b7b2e9464f3944506d55269e848b5eaa34948523' "$archive" | sha256sum -c - >/dev/null
     tar -xzf "$archive"
     cd PiStarOS-Beta
     sha256sum -c SHA256SUMS >/dev/null
