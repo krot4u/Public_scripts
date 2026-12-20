@@ -20,19 +20,23 @@ main() {
         *) echo 'Неизвестный параметр установщика.' >&2; return 2 ;;
     esac
 
+    case "$(apk --print-arch)" in
+        armhf) archive=qra-pistar-os-beta-armhf-d91aedc5c13761110b0d6109b7b2e9464f3944506d55269e848b5eaa34948523.tar.gz ;;
+        *) echo 'Для архитектуры этой системы нет пакета QRA.' >&2; return 1 ;;
+    esac
+
     for package in bash curl; do
         if ! apk info -e "$package" >/dev/null; then
             apk add --no-cache "$package" </dev/null
         fi
     done
-    workdir=$(mktemp -d)
+    workdir=$(mktemp -d /data/.qra-beta-install.XXXXXX)
     trap 'rm -rf -- "$workdir"' EXIT
     cd "$workdir"
-    archive=qra-pistar-os-beta-2026.12.09.1.tar.gz
     curl -4 -fsSL --proto '=https' --max-time 60 \
-        "https://raw.githubusercontent.com/krot4u/Public_scripts/a14dbcd0934913365341669144ae6aabbb037ffa/PiStarOS-Beta/$archive" \
+        "https://s3.qra-team.online/Files/$archive" \
         -o "$archive"
-    printf '%s  %s\n' 'e12fa13d0a8f9cfc5735ed7c9fde3b7a6c8dfd3be777f85f67b1effe66584003' "$archive" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' 'd91aedc5c13761110b0d6109b7b2e9464f3944506d55269e848b5eaa34948523' "$archive" | sha256sum -c - >/dev/null
     tar -xzf "$archive"
     cd PiStarOS-Beta
     sha256sum -c SHA256SUMS >/dev/null
