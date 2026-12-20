@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+
+description="Scoped QRA IPv4 firewall rules"
+
+depend() {
+    need localmount
+    use firewall
+    before qra-beta-wireguard p25gateway ysfgateway
+}
+
+start() {
+    ebegin "Applying the QRA IPv4 rules"
+    /usr/bin/python3 /data/qra-beta/tools/qra_beta.py firewall-start
+    eend $?
+}
+
+stop() {
+    ebegin "Removing the QRA IPv4 rules"
+    /usr/bin/python3 /data/qra-beta/tools/qra_beta.py firewall-stop
+    eend $?
+}

@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+
+main() {
+    release=/etc/pistar-os-release
+    if ! grep -Fxq 'Pi-Star OS' "$release" ||
+        ! grep -Fxq 'Version: 2026.12.09.1' "$release" ||
+        ! grep -Fxq 'Architecture: armhf' "$release"; then
+        echo 'Установщик рассчитан на Pi-Star OS Beta 2026.12.09.1 (armhf).' >&2
+        return 1
+    fi
+    if [ "$(id -u)" -ne 0 ] || ! mountpoint -q /data; then
+        echo 'Запустите установщик через sudo на загруженном Pi-Star OS.' >&2
+        return 1
+    fi
+
+    case "${1:-}" in
+        '') exec 3</dev/tty ;;
+        --check) ;;
+        *) echo 'Неизвестный параметр установщика.' >&2; return 2 ;;
+    esac
+
+    for package in bash curl; do
+        if ! apk info -e "$package" >/dev/null; then
+            apk add --no-cache "$package" </dev/null
+        fi
+    done
+    workdir=$(mktemp -d)
+    trap 'rm -rf -- "$workdir"' EXIT
+    cd "$workdir"
+    archive=qra-pistar-os-beta-2026.12.09.1.tar.gz
+    curl -4 -fsSL --proto '=https' --max-time 60 \
+        "https://raw.githubusercontent.com/krot4u/Public_scripts/a14dbcd0934913365341669144ae6aabbb037ffa/PiStarOS-Beta/$archive" \
+        -o "$archive"
+    printf '%s  %s\n' 'e12fa13d0a8f9cfc5735ed7c9fde3b7a6c8dfd3be777f85f67b1effe66584003' "$archive" | sha256sum -c - >/dev/null
+    tar -xzf "$archive"
+    cd PiStarOS-Beta
+    sha256sum -c SHA256SUMS >/dev/null
+    if [ "${1:-}" = --check ]; then
+        echo 'Комплект QRA готов к установке.'
+        return 0
+    fi
+    bash install.sh setup <&3
+    echo 'Настройка QRA завершена.'
+}
+
+main "$@"

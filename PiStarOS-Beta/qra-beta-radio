@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+
+description="Start manually configured QRA radio services after Pi-Star MCP"
+
+depend() {
+    need pistar-mcp
+    use qra-beta-wireguard
+}
+
+start() {
+    ebegin "Starting QRA radio services after Pi-Star MCP"
+    /usr/bin/python3 /data/qra-beta/tools/qra_beta.py radio-start
+    eend $?
+}
+
+stop() {
+    ebegin "Stopping QRA radio services"
+    /usr/bin/python3 /data/qra-beta/tools/qra_beta.py radio-stop
+    eend $?
+}
